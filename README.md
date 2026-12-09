@@ -39,8 +39,8 @@ All of this is configurable — see [Configuration](#configuration).
 ## Install
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/winx-powermenu.git
-cd winx-powermenu
+git clone https://github.com/grey-scaled/bazzite-winx.git
+cd bazzite-winx
 ./install.sh
 ```
 
