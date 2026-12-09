@@ -1,0 +1,43 @@
+# winx-powermenu configuration
+# Copy to:  ~/.config/winx-powermenu/config.conf   (install.sh does this for you)
+# This file is plain bash sourced by the menu script. All keys are optional.
+
+# --- Menu backend -----------------------------------------------------------
+# auto (default) = rofi if installed, else kdialog (always present on KDE).
+# Force one with: rofi | kdialog
+#WINX_BACKEND=auto
+
+# --- Terminal ---------------------------------------------------------------
+# Leave unset to auto-detect (konsole, then ptyxis, then others).
+#WINX_TERMINAL=konsole
+
+# --- System update ----------------------------------------------------------
+# The command run (in a visible, held-open terminal) by "System Update".
+#WINX_UPDATE_CMD="ujust update"
+
+# --- Power behaviour --------------------------------------------------------
+# true  = show KDE's native confirmation dialog (org.kde.LogoutPrompt)
+# false = act immediately, no prompt (org.kde.Shutdown)
+#WINX_POWER_PROMPT=true
+
+# --- Custom menu ------------------------------------------------------------
+# Redefine the whole menu if you like. Each entry is one of:
+#   "builtin_id|Label"               -> store taskmgr terminal files settings
+#                                        update lock logout sleep reboot shutdown
+#   "custom|Label|shell command"     -> run any command
+#   "sep|"                           -> a divider line
+#
+#WINX_MENU=(
+#    "store|Apps & Features"
+#    "taskmgr|Task Manager"
+#    "terminal|Terminal"
+#    "custom|Steam Big Picture|steam -gamepadui"
+#    "sep|"
+#    "update|System Update  (ujust update)"
+#    "sep|"
+#    "lock|Lock Screen"
+#    "logout|Sign Out"
+#    "sleep|Sleep"
+#    "reboot|Restart"
+#    "shutdown|Shut Down"
+#)

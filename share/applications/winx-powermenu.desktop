@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=WinX Power User Menu
+GenericName=Power User Menu
+Comment=Windows-style Win+X quick menu for KDE Plasma 6
+# Exec is rewritten to an absolute path by install.sh.
+Exec=winx-powermenu
+Icon=application-menu
+Terminal=false
+Categories=Utility;System;
+Keywords=power;menu;winx;quick;shortcut;
+StartupNotify=false
+X-KDE-StartupNotify=false

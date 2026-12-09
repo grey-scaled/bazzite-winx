@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+#
+# winx-powermenu — a Windows 10/11 "Win + X" style Power User menu for
+# KDE Plasma 6 (Wayland) on Bazzite and other Fedora Atomic / immutable systems.
+#
+# Everything lives in user-space; nothing here needs root or touches the
+# immutable base image. See README.md for the design notes.
+#
+# Exit codes: 0 on success (incl. user cancelling the menu), non-zero on error.
+
+set -u
+
+# ---------------------------------------------------------------------------
+# Locate and source the shared library
+# ---------------------------------------------------------------------------
+# Resolution order:
+#   1. $WINX_LIB (explicit override, handy for development)
+#   2. installed location: $XDG_DATA_HOME/winx-powermenu/winx-common.sh
+#   3. repo-relative ../lib/winx-common.sh (running straight from a clone)
+_self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+_self_dir="$(dirname "$_self")"
+_data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+for _cand in \
+    "${WINX_LIB:-}" \
+    "$_data_home/winx-powermenu/winx-common.sh" \
+    "$_self_dir/../lib/winx-common.sh"
+do
+    [ -n "$_cand" ] && [ -r "$_cand" ] || continue
+    # shellcheck source=../lib/winx-common.sh
+    . "$_cand"
+    _lib_loaded=1
+    break
+done
+
+if [ -z "${_lib_loaded:-}" ]; then
+    echo "winx-powermenu: cannot find winx-common.sh (set \$WINX_LIB)" >&2
+    exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Load user config (optional)
+# ---------------------------------------------------------------------------
+_config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+WINX_CONFIG="${WINX_CONFIG:-$_config_home/winx-powermenu/config.conf}"
+if [ -r "$WINX_CONFIG" ]; then
+    # shellcheck source=/dev/null
+    . "$WINX_CONFIG"
+fi
+
+# ---------------------------------------------------------------------------
+# Defaults (every one of these can be overridden in config.conf)
+# ---------------------------------------------------------------------------
+# Native KDE power dialog (true) vs. immediate action (false).
+: "${WINX_POWER_PROMPT:=true}"
+# ujust update command. Overridable in case you want extra flags.
+: "${WINX_UPDATE_CMD:=ujust update}"
+
+# The menu. One entry per line: "ID|Label" for a built-in action, or
+# "custom|Label|shell command" to run an arbitrary command. "sep|" draws a
+# divider. Define WINX_MENU in config.conf to fully customise the layout.
+if [ -z "${WINX_MENU:-}" ]; then
+    WINX_MENU=(
+        "store|Apps & Features"
+        "taskmgr|Task Manager"
+        "terminal|Terminal"
+        "files|File Manager"
+        "settings|Settings"
+        "sep|"
+        "update|System Update  (ujust update)"
+        "sep|"
+        "lock|Lock Screen"
+        "logout|Sign Out"
+        "sleep|Sleep"
+        "reboot|Restart"
+        "shutdown|Shut Down"
+    )
+fi
+
+# ---------------------------------------------------------------------------
+# Action implementations
+# ---------------------------------------------------------------------------
+
+act_store() {
+    # Bazzite ships Bazaar; fall back to KDE Discover, then the Discover flatpak.
+    local store
+    if store="$(winx_first bazaar plasma-discover)"; then
+        winx_launch "$store"
+    elif winx_have flatpak && flatpak info org.kde.discover >/dev/null 2>&1; then
+        winx_launch "flatpak run org.kde.discover"
+    else
+        winx_error "No software store found (looked for Bazaar / Discover)."
+    fi
+}
+
+act_taskmgr() {
+    local tm
+    if tm="$(winx_first plasma-systemmonitor ksysguard)"; then
+        winx_launch "$tm"
+    elif winx_have flatpak && flatpak info io.missioncenter.MissionCenter >/dev/null 2>&1; then
+        winx_launch "flatpak run io.missioncenter.MissionCenter"
+    else
+        winx_error "No task manager found (looked for Plasma System Monitor / Mission Center)."
+    fi
+}
+
+act_terminal() {
+    local term
+    term="$(winx_detect_terminal)" || { winx_error "No terminal emulator found."; return; }
+    winx_launch "$term"
+}
+
+act_files() {
+    local fm
+    fm="$(winx_first dolphin nautilus pcmanfm-qt)" || { winx_error "No file manager found."; return; }
+    winx_launch "$fm"
+}
+
+act_settings() {
+    local s
+    s="$(winx_first systemsettings systemsettings6)" || { winx_error "System Settings not found."; return; }
+    winx_launch "$s"
+}
+
+act_update() {
+    # Run Bazzite's update in a visible terminal and keep the window open.
+    winx_run_in_terminal_hold "$WINX_UPDATE_CMD"
+}
+
+act_lock() {
+    local q
+    if winx_have loginctl; then
+        loginctl lock-session 2>/dev/null && return
+    fi
+    if q="$(winx_qdbus)"; then
+        "$q" org.kde.screensaver /ScreenSaver Lock 2>/dev/null && return
+        "$q" org.freedesktop.ScreenSaver /ScreenSaver Lock 2>/dev/null && return
+    fi
+    winx_error "Could not lock the session."
+}
+
+act_sleep() {
+    if winx_have systemctl; then
+        systemctl suspend
+    else
+        winx_error "systemctl not available for suspend."
+    fi
+}
+
+# Power actions route through KDE's own session manager so the normal Plasma
+# logout/shutdown flow (and its confirmation screen) is used.
+#   WINX_POWER_PROMPT=true  -> org.kde.LogoutPrompt (native confirm dialog)
+#   WINX_POWER_PROMPT=false -> org.kde.Shutdown     (immediate)
+_power() {
+    local kind="$1"   # logout | reboot | shutdown
+    local q
+    q="$(winx_qdbus)" || { winx_error "qdbus not found; cannot talk to KDE session manager."; return; }
+
+    if [ "$WINX_POWER_PROMPT" = "true" ]; then
+        case "$kind" in
+            logout)   "$q" org.kde.LogoutPrompt /LogoutPrompt promptLogout   ;;
+            reboot)   "$q" org.kde.LogoutPrompt /LogoutPrompt promptReboot   ;;
+            shutdown) "$q" org.kde.LogoutPrompt /LogoutPrompt promptShutDown ;;
+        esac
+    else
+        case "$kind" in
+            logout)   "$q" org.kde.Shutdown /Shutdown org.kde.Shutdown.logout            ;;
+            reboot)   "$q" org.kde.Shutdown /Shutdown org.kde.Shutdown.logoutAndReboot   ;;
+            shutdown) "$q" org.kde.Shutdown /Shutdown org.kde.Shutdown.logoutAndShutdown ;;
+        esac
+    fi
+}
+
+act_logout()   { _power logout;   }
+act_reboot()   { _power reboot;   }
+act_shutdown() { _power shutdown; }
+
+# Dispatch: $1 = action id, $2 = optional explicit shell command (custom entries)
+dispatch() {
+    local id="$1" cmd="${2:-}"
+    if [ -n "$cmd" ]; then
+        winx_launch "$cmd"
+        return
+    fi
+    case "$id" in
+        store)    act_store    ;;
+        taskmgr)  act_taskmgr  ;;
+        terminal) act_terminal ;;
+        files)    act_files    ;;
+        settings) act_settings ;;
+        update)   act_update   ;;
+        lock)     act_lock     ;;
+        logout)   act_logout   ;;
+        sleep)    act_sleep    ;;
+        reboot)   act_reboot   ;;
+        shutdown) act_shutdown ;;
+        sep|"")   : ;;   # divider / no-op
+        *)        winx_error "Unknown menu action: $id" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# Menu rendering
+# ---------------------------------------------------------------------------
+
+SEP_LABEL="──────────────────"
+
+# show_menu -> prints the chosen action id (and, tab-separated, an optional
+# shell command for custom entries). Empty output = user cancelled.
+show_menu() {
+    local backend entry id label cmd
+    backend="$(winx_detect_backend)"
+
+    if [ "$backend" = "rofi" ]; then
+        # Build a newline list of labels; map the chosen label back to its entry.
+        local -a labels=()
+        for entry in "${WINX_MENU[@]}"; do
+            IFS='|' read -r id label cmd <<<"$entry"
+            if [ "$id" = "sep" ]; then
+                labels+=("$SEP_LABEL")
+            else
+                labels+=("$label")
+            fi
+        done
+        local chosen
+        chosen="$(printf '%s\n' "${labels[@]}" | rofi -dmenu -i -p "Power User" -no-custom 2>/dev/null)" || return 0
+        [ -z "$chosen" ] && return 0
+        [ "$chosen" = "$SEP_LABEL" ] && return 0
+        for entry in "${WINX_MENU[@]}"; do
+            IFS='|' read -r id label cmd <<<"$entry"
+            if [ "$label" = "$chosen" ]; then
+                printf '%s\t%s\n' "$id" "$cmd"
+                return 0
+            fi
+        done
+        return 0
+    fi
+
+    # kdialog backend: --menu takes (tag item) pairs and prints the tag.
+    # We encode the entry index as the tag so labels needn't be unique.
+    local -a args=()
+    local i=0
+    for entry in "${WINX_MENU[@]}"; do
+        IFS='|' read -r id label cmd <<<"$entry"
+        if [ "$id" = "sep" ]; then
+            args+=("$i" "$SEP_LABEL")
+        else
+            args+=("$i" "$label")
+        fi
+        i=$((i + 1))
+    done
+
+    local tag
+    tag="$(kdialog --title "WinX Power User" --geometry 280x400 \
+            --menu "Power User Menu" "${args[@]}" 2>/dev/null)" || return 0
+    [ -z "$tag" ] && return 0
+
+    entry="${WINX_MENU[$tag]}"
+    IFS='|' read -r id label cmd <<<"$entry"
+    printf '%s\t%s\n' "$id" "$cmd"
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+main() {
+    local sel id cmd
+    sel="$(show_menu)"
+    [ -z "$sel" ] && exit 0
+    IFS=$'\t' read -r id cmd <<<"$sel"
+    dispatch "$id" "$cmd"
+}
+
+main "$@"
